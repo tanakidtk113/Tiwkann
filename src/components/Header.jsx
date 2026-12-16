@@ -168,10 +168,23 @@ export default function Header() {
             </div>
           </div>
         ) : (
-          <Link className="nav-cta" to="/login">
-            เข้าสู่ระบบ
-            <span aria-hidden="true">↗</span>
-          </Link>
+          <div className="header-actions">
+            <button
+              className="header-theme-toggle"
+              type="button"
+              role="switch"
+              aria-label="โหมดมืด"
+              aria-checked={theme === "dark"}
+              onClick={toggleTheme}
+            >
+              <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+              <span>{theme === "dark" ? "โหมดสว่าง" : "โหมดมืด"}</span>
+            </button>
+            <Link className="nav-cta" to="/login">
+              เข้าสู่ระบบ
+              <span aria-hidden="true">↗</span>
+            </Link>
+          </div>
         )}
 
       </div>
