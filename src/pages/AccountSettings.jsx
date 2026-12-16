@@ -316,7 +316,7 @@ export default function AccountSettings() {
           <p className="account-panel-description">
             เปลี่ยนรหัสผ่านได้ทุกเมื่อ ระบบจะออกจากบัญชีในอุปกรณ์อื่น
           </p>
-          <form className="account-settings-form" onSubmit={savePassword}>
+          <form className="account-settings-form account-password-form" onSubmit={savePassword}>
             <div className="form-group">
               <label htmlFor="current-password">รหัสผ่านปัจจุบัน</label>
               <PasswordInput

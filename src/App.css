@@ -2132,6 +2132,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   max-width: 480px;
 }
 
+.account-password-form .form-group {
+  margin-bottom: 26px;
+}
+
+.account-password-form .form-notice {
+  margin-bottom: 14px;
+}
+
 .account-settings-form input {
   width: 100%;
   padding: 12px 13px;
