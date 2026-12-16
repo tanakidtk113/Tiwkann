@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 export default function TopicSelector({
   categoryId = "",
@@ -7,16 +7,17 @@ export default function TopicSelector({
   onChange,
 }) {
   const isSubjectSelected = Boolean(categoryId && subjectId);
+  const inputId = useId();
 
   return (
     <div className="topic-selector">
       <div className="form-group">
-        <label htmlFor="tiwkann-topic">
+        <label htmlFor={inputId}>
           หัวข้อการติว *
         </label>
 
         <input
-          id="tiwkann-topic"
+          id={inputId}
           name="topic"
           type="text"
           value={value}

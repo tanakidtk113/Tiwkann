@@ -40,10 +40,11 @@ async function createTestContext(t) {
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
-  async function request(path, { method = "GET", cookie, body } = {}) {
+  async function request(path, { method = "GET", cookie, body, authorization } = {}) {
     const headers = {};
     if (cookie) headers.cookie = cookie;
     if (body !== undefined) headers["content-type"] = "application/json";
+    if (authorization) headers.authorization = authorization;
     const response = await fetch(`${baseUrl}${path}`, {
       method,
       headers,
@@ -223,6 +224,207 @@ test("group requests require approval and roles stay distinct", async (t) => {
     method: "POST",
     body: groupInput,
   });
+
+  test("group details are editable by managers and creator can permanently close a group", async (t) => {
+    const { request, register, database } = await createTestContext(t);
+    const owner = await register("ผู้สร้าง", "group-owner@example.test");
+    const deputy = await register("รองหัวหน้า", "group-deputy@example.test");
+    const outsider = await register("คนนอก", "group-outsider@example.test");
+    const created = await request("/api/groups", {
+      method: "POST",
+      cookie: owner.cookie,
+      body: groupInput,
+    });
+    const groupId = created.data.group.id;
+
+    const joinRequest = await request(`/api/groups/${groupId}/join-requests`, {
+      method: "POST",
+      cookie: deputy.cookie,
+    });
+    assert.equal(joinRequest.status, 201);
+    const pendingRequest = (
+      await request("/api/me/groups", { cookie: owner.cookie })
+    ).data.created[0].requests[0];
+    assert.equal(
+      (await request(`/api/groups/${groupId}/join-requests/${pendingRequest.id}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        body: { decision: "approve" },
+      })).status,
+      200
+    );
+    assert.equal(
+      (await request(`/api/groups/${groupId}/deputy`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        body: { userId: deputy.user.id },
+      })).status,
+      200
+    );
+
+    const updated = await request(`/api/groups/${groupId}`, {
+      method: "PUT",
+      cookie: deputy.cookie,
+      body: { ...groupInput, title: "กลุ่มที่แก้แล้ว", location: "ห้องใหม่" },
+    });
+    assert.equal(updated.status, 200);
+    const memberCannotEdit = await request(`/api/groups/${groupId}`, {
+      method: "PUT",
+      cookie: outsider.cookie,
+      body: groupInput,
+    });
+    assert.equal(memberCannotEdit.status, 403);
+
+    await database.run(
+      `INSERT INTO group_messages (
+         id, group_id, sender_id, sender_name, body, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?)`,
+      "group-message-to-delete",
+      groupId,
+      owner.user.id,
+      owner.user.name,
+      "ข้อความ",
+      new Date().toISOString()
+    );
+    const outsiderCannotClose = await request(`/api/groups/${groupId}`, {
+      method: "DELETE",
+      cookie: outsider.cookie,
+    });
+    assert.equal(outsiderCannotClose.status, 403);
+
+    const closed = await request(`/api/groups/${groupId}`, {
+      method: "DELETE",
+      cookie: owner.cookie,
+    });
+    assert.equal(closed.status, 200);
+    assert.equal(
+      await database.get("SELECT id FROM groups WHERE id = ?", groupId),
+      undefined
+    );
+    assert.equal(
+      await database.get(
+        "SELECT id FROM group_messages WHERE id = ?",
+        "group-message-to-delete"
+      ),
+      undefined
+    );
+  });
+
+  test("chat reads hide messages older than 14 days and attachments older than 7 days", async (t) => {
+    const { request, register, database } = await createTestContext(t);
+    const first = await register("First", "retention-first@example.test");
+    const second = await register("Second", "retention-second@example.test");
+    const [userLowId, userHighId] = [first.user.id, second.user.id].sort();
+    await database.run(
+      `INSERT INTO friendships (user_low_id, user_high_id, created_at)
+       VALUES (?, ?, ?)`,
+      userLowId,
+      userHighId,
+      new Date().toISOString()
+    );
+    const group = await request("/api/groups", {
+      method: "POST",
+      cookie: first.cookie,
+      body: groupInput,
+    });
+    const now = Date.now();
+    const oldMessageDate = new Date(now - 15 * 24 * 60 * 60 * 1000).toISOString();
+    const freshMessageDate = new Date(now - 60 * 60 * 1000).toISOString();
+    const oldFileDate = new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString();
+    const freshFileDate = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+
+    for (const [id, createdAt] of [
+      ["old-direct-message", oldMessageDate],
+      ["fresh-direct-message", freshMessageDate],
+    ]) {
+      await database.run(
+        `INSERT INTO direct_messages (
+           id, sender_id, recipient_id, body, created_at
+         ) VALUES (?, ?, ?, ?, ?)`,
+        id,
+        first.user.id,
+        second.user.id,
+        id,
+        createdAt
+      );
+    }
+    await database.run(
+      `INSERT INTO direct_message_attachments (
+         id, message_id, blob_path, file_name, content_type, file_size, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      "old-direct-file",
+      "fresh-direct-message",
+      `uploads/${first.user.id}/chat/old-direct`,
+      "old.pdf",
+      "application/pdf",
+      100,
+      oldFileDate
+    );
+    await database.run(
+      `INSERT INTO direct_message_attachments (
+         id, message_id, blob_path, file_name, content_type, file_size, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      "fresh-direct-file",
+      "fresh-direct-message",
+      `uploads/${first.user.id}/chat/fresh-direct`,
+      "fresh.pdf",
+      "application/pdf",
+      100,
+      freshFileDate
+    );
+
+    for (const [id, createdAt] of [
+      ["old-group-message", oldMessageDate],
+      ["fresh-group-message", freshMessageDate],
+    ]) {
+      await database.run(
+        `INSERT INTO group_messages (
+           id, group_id, sender_id, sender_name, body, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`,
+        id,
+        group.data.group.id,
+        first.user.id,
+        first.user.name,
+        id,
+        createdAt
+      );
+    }
+    await database.run(
+      `INSERT INTO group_message_attachments (
+         id, message_id, blob_path, file_name, content_type, file_size, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      "old-group-file",
+      "fresh-group-message",
+      `uploads/${first.user.id}/chat/old-group`,
+      "old.png",
+      "image/png",
+      100,
+      oldFileDate
+    );
+
+    const directMessages = await request(
+      `/api/friends/${second.user.id}/messages`,
+      { cookie: first.cookie }
+    );
+    assert.deepEqual(
+      directMessages.data.messages.map((message) => message.id),
+      ["fresh-direct-message"]
+    );
+    assert.deepEqual(
+      directMessages.data.messages[0].attachments.map((attachment) => attachment.id),
+      ["fresh-direct-file"]
+    );
+
+    const groupMessages = await request(
+      `/api/groups/${group.data.group.id}/messages`,
+      { cookie: first.cookie }
+    );
+    assert.deepEqual(
+      groupMessages.data.messages.map((message) => message.id),
+      ["fresh-group-message"]
+    );
+    assert.deepEqual(groupMessages.data.messages[0].attachments, []);
+  });
   assert.equal(unauthenticatedCreate.status, 401);
 
   const created = await request("/api/groups", {
@@ -349,6 +551,39 @@ test("group requests require approval and roles stay distinct", async (t) => {
   assert.equal(mine.data.created[0].permissions.canAssignLeader, true);
   assert.equal(mine.data.created[0].permissions.canAssignDeputy, false);
   assert.equal(mine.data.created[0].permissions.canReviewRequests, true);
+});
+
+test("ended groups disappear immediately and their chats are blocked", async (t) => {
+  const { request, register, database } = await createTestContext(t);
+  const owner = await register("ผู้สร้าง", "ended-owner@example.test");
+  const applicant = await register("ผู้ขอ", "ended-applicant@example.test");
+  const created = await request("/api/groups", {
+    method: "POST",
+    cookie: owner.cookie,
+    body: groupInput,
+  });
+  const groupId = created.data.group.id;
+  await database.run(
+    "UPDATE groups SET date = ?, end_time = ? WHERE id = ?",
+    "2020-01-01",
+    "15:00",
+    groupId
+  );
+
+  assert.deepEqual((await request("/api/groups")).data.groups, []);
+  assert.equal(
+    (await request(`/api/groups/${groupId}/messages`, {
+      cookie: owner.cookie,
+    })).status,
+    410
+  );
+  assert.equal(
+    (await request(`/api/groups/${groupId}/join-requests`, {
+      method: "POST",
+      cookie: applicant.cookie,
+    })).status,
+    410
+  );
 });
 
 test("concurrent approvals cannot exceed the group member limit", async (t) => {
@@ -646,6 +881,29 @@ test("Blob upload endpoints report missing write-token configuration", async (t)
       delete process.env.BLOB_READ_WRITE_TOKEN;
     } else {
       process.env.BLOB_READ_WRITE_TOKEN = originalToken;
+    }
+  }
+});
+
+test("scheduled retention cleanup is protected by CRON_SECRET", async (t) => {
+  const { request } = await createTestContext(t);
+  const previousSecret = process.env.CRON_SECRET;
+  process.env.CRON_SECRET = "test-cron-secret";
+  try {
+    const unauthorized = await request("/api/cron/cleanup");
+    assert.equal(unauthorized.status, 401);
+
+    const authorized = await request("/api/cron/cleanup", {
+      authorization: "Bearer test-cron-secret",
+    });
+    assert.equal(authorized.status, 200);
+    assert.equal(authorized.data.expiredGroups, 0);
+    assert.equal(authorized.data.pendingBlobDeletions, 0);
+  } finally {
+    if (previousSecret === undefined) {
+      delete process.env.CRON_SECRET;
+    } else {
+      process.env.CRON_SECRET = previousSecret;
     }
   }
 });

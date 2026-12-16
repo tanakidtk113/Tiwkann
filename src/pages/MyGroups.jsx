@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import ConversationChat from "../components/ConversationChat";
+import SubjectSelector from "../components/SubjectSelector";
+import TopicSelector from "../components/TopicSelector";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 
@@ -22,16 +24,78 @@ function formatDate(value) {
       }).format(date);
 }
 
-function GroupPanel({ group, onRequestDecision, onAssignLeader, onAssignDeputy, busy }) {
+function groupEditForm(group) {
+  return {
+    title: group.title,
+    categoryId: group.categoryId,
+    subjectId: group.subjectId,
+    customCategory: group.categoryId === "__other__" ? group.category : "",
+    customSubject: group.subjectId === "__other__" ? group.subject : "",
+    topic: group.topic,
+    date: group.date,
+    startTime: group.startTime,
+    endTime: group.endTime,
+    mode: group.mode,
+    location: group.location,
+    maxMembers: group.max,
+    description: group.description,
+  };
+}
+
+function localDate(date) {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function GroupPanel({
+  group,
+  onRequestDecision,
+  onAssignLeader,
+  onAssignDeputy,
+  onUpdateGroup,
+  onCloseGroup,
+  busy,
+}) {
   const { user } = useAuth();
   const [leaderId, setLeaderId] = useState(group.leaderId);
   const [deputyId, setDeputyId] = useState(group.deputyId || "");
+  const [editing, setEditing] = useState(false);
+  const [editForm, setEditForm] = useState(() => groupEditForm(group));
   const [chatOpen, setChatOpen] = useState(false);
+  const chatRef = useRef(null);
 
   useEffect(() => {
     setLeaderId(group.leaderId);
     setDeputyId(group.deputyId || "");
-  }, [group.leaderId, group.deputyId]);
+    setEditForm(groupEditForm(group));
+  }, [group]);
+
+  useEffect(() => {
+    if (chatOpen) {
+      requestAnimationFrame(() =>
+        chatRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      );
+    }
+  }, [chatOpen]);
+
+  async function saveGroupDetails(event) {
+    event.preventDefault();
+    const saved = await onUpdateGroup(group.id, {
+      ...editForm,
+      maxMembers: Number(editForm.maxMembers),
+    });
+    if (saved) setEditing(false);
+  }
+
+  async function closeGroup() {
+    if (!window.confirm("ปิดกลุ่มและลบข้อความกับไฟล์ทั้งหมดอย่างถาวรหรือไม่?")) {
+      return;
+    }
+    await onCloseGroup(group.id);
+  }
 
   return (
     <article className="my-group-card">
@@ -62,6 +126,179 @@ function GroupPanel({ group, onRequestDecision, onAssignLeader, onAssignDeputy, 
         <span aria-hidden="true"> · </span>
         ผู้สร้าง: <strong>{group.creatorName}</strong>
       </p>
+
+      <div className="group-detail-actions">
+        {group.permissions.canEditDetails && (
+          <button
+            className="secondary-btn"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setEditForm(groupEditForm(group));
+              setEditing((current) => !current);
+            }}
+          >
+            {editing ? "ยกเลิกแก้ไข" : "แก้ไขรายละเอียดกลุ่ม"}
+          </button>
+        )}
+        {group.permissions.canCloseGroup && (
+          <button
+            className="group-danger-btn"
+            type="button"
+            disabled={busy}
+            onClick={closeGroup}
+          >
+            ปิดกลุ่ม
+          </button>
+        )}
+      </div>
+
+      {editing && (
+        <form
+          className="create-group-form group-edit-form"
+          onSubmit={saveGroupDetails}
+        >
+          <div className="form-group">
+            <label htmlFor={`group-title-${group.id}`}>ชื่อกลุ่มติว *</label>
+            <input
+              id={`group-title-${group.id}`}
+              value={editForm.title}
+              onChange={(event) =>
+                setEditForm((current) => ({ ...current, title: event.target.value }))
+              }
+              maxLength={100}
+              required
+            />
+          </div>
+          <SubjectSelector
+            categoryId={editForm.categoryId}
+            subjectId={editForm.subjectId}
+            customCategory={editForm.customCategory}
+            customSubject={editForm.customSubject}
+            onChange={(changes) =>
+              setEditForm((current) => ({ ...current, ...changes }))
+            }
+          />
+          <TopicSelector
+            categoryId={editForm.categoryId}
+            subjectId={editForm.subjectId}
+            value={editForm.topic}
+            onChange={(value) =>
+              setEditForm((current) => ({ ...current, topic: value }))
+            }
+          />
+          <div className="form-group">
+            <label htmlFor={`group-date-${group.id}`}>วันที่ติว *</label>
+            <input
+              id={`group-date-${group.id}`}
+              type="date"
+              min={localDate(new Date())}
+              value={editForm.date}
+              onChange={(event) =>
+                setEditForm((current) => ({ ...current, date: event.target.value }))
+              }
+              required
+            />
+          </div>
+          <div className="group-edit-time-row">
+            <div className="form-group">
+              <label htmlFor={`group-start-${group.id}`}>เวลาเริ่มต้น *</label>
+              <input
+                id={`group-start-${group.id}`}
+                type="time"
+                value={editForm.startTime}
+                onChange={(event) =>
+                  setEditForm((current) => ({
+                    ...current,
+                    startTime: event.target.value,
+                  }))
+                }
+                required
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor={`group-end-${group.id}`}>เวลาสิ้นสุด *</label>
+              <input
+                id={`group-end-${group.id}`}
+                type="time"
+                value={editForm.endTime}
+                onChange={(event) =>
+                  setEditForm((current) => ({
+                    ...current,
+                    endTime: event.target.value,
+                  }))
+                }
+                required
+              />
+            </div>
+          </div>
+          <div className="form-group">
+            <label htmlFor={`group-mode-${group.id}`}>รูปแบบการติว *</label>
+            <select
+              id={`group-mode-${group.id}`}
+              value={editForm.mode}
+              onChange={(event) =>
+                setEditForm((current) => ({ ...current, mode: event.target.value }))
+              }
+              required
+            >
+              <option value="ออนไลน์">ออนไลน์</option>
+              <option value="ออนไซต์">ออนไซต์</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label htmlFor={`group-location-${group.id}`}>
+              {editForm.mode === "ออนไลน์" ? "แพลตฟอร์ม / ลิงก์ห้องติว *" : "สถานที่ติว *"}
+            </label>
+            <input
+              id={`group-location-${group.id}`}
+              value={editForm.location}
+              onChange={(event) =>
+                setEditForm((current) => ({ ...current, location: event.target.value }))
+              }
+              maxLength={200}
+              required
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor={`group-max-${group.id}`}>จำนวนสมาชิกสูงสุด *</label>
+            <input
+              id={`group-max-${group.id}`}
+              type="number"
+              min="2"
+              max="100"
+              value={editForm.maxMembers}
+              onChange={(event) =>
+                setEditForm((current) => ({
+                  ...current,
+                  maxMembers: event.target.value,
+                }))
+              }
+              required
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor={`group-description-${group.id}`}>รายละเอียดเพิ่มเติม</label>
+            <textarea
+              id={`group-description-${group.id}`}
+              rows={4}
+              maxLength={1000}
+              value={editForm.description}
+              onChange={(event) =>
+                setEditForm((current) => ({
+                  ...current,
+                  description: event.target.value,
+                }))
+              }
+            />
+          </div>
+          <div className="form-actions">
+            <button className="primary-btn" type="submit" disabled={busy}>
+              {busy ? "กำลังบันทึก..." : "บันทึกรายละเอียด"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {group.permissions.canAssignLeader && (
         <div className="group-management-control">
@@ -154,12 +391,14 @@ function GroupPanel({ group, onRequestDecision, onAssignLeader, onAssignDeputy, 
         {chatOpen ? "ปิดแชตกลุ่ม" : "เปิดแชตกลุ่ม"}
       </button>
       {chatOpen && (
-        <ConversationChat
-          kind="group"
-          conversationId={group.id}
-          currentUser={user}
-          title={group.title}
-        />
+        <div ref={chatRef}>
+          <ConversationChat
+            kind="group"
+            conversationId={group.id}
+            currentUser={user}
+            title={group.title}
+          />
+        </div>
       )}
     </article>
   );
@@ -220,8 +459,10 @@ export default function MyGroups() {
       const result = await action();
       setNotice(result.message);
       await refresh();
+      return true;
     } catch (requestError) {
       setError(requestError.message);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -254,6 +495,21 @@ export default function MyGroups() {
     );
   }
 
+  function updateGroup(groupId, details) {
+    return performAction(() =>
+      api(`/api/groups/${groupId}`, {
+        method: "PUT",
+        body: JSON.stringify(details),
+      })
+    );
+  }
+
+  function closeGroup(groupId) {
+    return performAction(() =>
+      api(`/api/groups/${groupId}`, { method: "DELETE" })
+    );
+  }
+
   if (loading) {
     return <main className="loading-screen">กำลังโหลดกลุ่มของคุณ...</main>;
   }
@@ -280,6 +536,8 @@ export default function MyGroups() {
           onRequestDecision={decideRequest}
           onAssignLeader={assignLeader}
           onAssignDeputy={assignDeputy}
+          onUpdateGroup={updateGroup}
+          onCloseGroup={closeGroup}
         />
         <GroupSection
           title="กลุ่มที่คุณเข้าร่วม"
@@ -288,6 +546,8 @@ export default function MyGroups() {
           onRequestDecision={decideRequest}
           onAssignLeader={assignLeader}
           onAssignDeputy={assignDeputy}
+          onUpdateGroup={updateGroup}
+          onCloseGroup={closeGroup}
         />
 
         <section className="my-groups-section">

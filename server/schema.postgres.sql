@@ -150,3 +150,10 @@ CREATE TABLE IF NOT EXISTS group_message_attachments (
 
 CREATE INDEX IF NOT EXISTS group_message_attachments_message_idx
   ON group_message_attachments(message_id);
+
+CREATE TABLE IF NOT EXISTS blob_deletion_queue (
+  blob_path TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TEXT
+);

@@ -23,6 +23,8 @@ export default function SubjectSelector({
 
   const inputId = useId();
   const listId = useId();
+  const categoryInputId = useId();
+  const customCategoryInputId = useId();
 
   const categories = getCategories();
 
@@ -98,12 +100,12 @@ export default function SubjectSelector({
       {/* CATEGORY */}
 
       <div className="form-group">
-        <label htmlFor="tiwkann-category">
+        <label htmlFor={categoryInputId}>
           หมวดหมู่วิชา *
         </label>
 
         <select
-          id="tiwkann-category"
+          id={categoryInputId}
           value={categoryId}
           onChange={handleCategoryChange}
           required
@@ -131,12 +133,12 @@ export default function SubjectSelector({
 
       {categoryId === OTHER && (
         <div className="form-group">
-          <label htmlFor="tiwkann-custom-category">
+          <label htmlFor={customCategoryInputId}>
             ระบุหมวดหมู่วิชา *
           </label>
 
           <input
-            id="tiwkann-custom-category"
+            id={customCategoryInputId}
             type="text"
             value={customCategory}
             onChange={(event) =>

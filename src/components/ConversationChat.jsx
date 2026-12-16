@@ -4,6 +4,8 @@ import { api } from "../lib/api";
 
 const maximumFiles = 5;
 const maximumFileSize = 25 * 1024 * 1024;
+const messageRetentionMs = 14 * 24 * 60 * 60 * 1000;
+const fileRetentionMs = 7 * 24 * 60 * 60 * 1000;
 const fileTypes = [
   "image/jpeg",
   "image/png",
@@ -57,8 +59,30 @@ const acceptTypes = [
 ];
 
 function mergeMessages(current, incoming) {
-  const messages = new Map(current.map((message) => [message.id, message]));
-  incoming.forEach((message) => messages.set(message.id, message));
+  const now = Date.now();
+  const messageCutoff = now - messageRetentionMs;
+  const fileCutoff = now - fileRetentionMs;
+  const retainMessage = (message) => {
+    if (Date.parse(message.createdAt) < messageCutoff) return null;
+    return {
+      ...message,
+      attachments: (message.attachments || []).filter(
+        (attachment) =>
+          Date.parse(attachment.createdAt || message.createdAt) >= fileCutoff
+      ),
+    };
+  };
+  const messages = new Map(
+    current
+      .map((message) => retainMessage(message))
+      .filter(Boolean)
+      .map((message) => [message.id, message])
+  );
+  incoming.forEach((message) => {
+    const retained = retainMessage(message);
+    if (retained) messages.set(retained.id, retained);
+    else messages.delete(message.id);
+  });
   return [...messages.values()].sort(
     (first, second) =>
       first.createdAt.localeCompare(second.createdAt) ||
@@ -116,6 +140,7 @@ export default function ConversationChat({
   const [progress, setProgress] = useState(0);
   const [uploadingFile, setUploadingFile] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const fileInput = useRef(null);
   const messagesEnd = useRef(null);
   const shouldScrollToBottom = useRef(true);
@@ -126,10 +151,13 @@ export default function ConversationChat({
 
   useEffect(() => {
     let active = true;
+    let conversationExpired = false;
     setMessages([]);
     setHasOlderMessages(false);
+    setNotice("");
 
     async function loadLatest(initial = false) {
+      if (!active || conversationExpired) return;
       try {
         const result = await api(endpoint);
         if (!active) return;
@@ -137,7 +165,14 @@ export default function ConversationChat({
         setMessages((current) => mergeMessages(current, result.messages));
         if (initial) setHasOlderMessages(Boolean(result.nextBefore));
       } catch (requestError) {
-        if (active) setError(requestError.message);
+        if (active) {
+          if (requestError.status === 410) {
+            conversationExpired = true;
+            setMessages([]);
+            setHasOlderMessages(false);
+          }
+          setError(requestError.message);
+        }
       }
     }
 
@@ -215,6 +250,7 @@ export default function ConversationChat({
 
     setBusy("sending");
     setError("");
+    setNotice("");
     setProgress(0);
     const attachments = [];
     let messageRequestStarted = false;
@@ -250,6 +286,11 @@ export default function ConversationChat({
       });
       shouldScrollToBottom.current = true;
       setMessages((current) => mergeMessages(current, [result.message]));
+      if (result.evictedMessages > 0) {
+        setNotice(
+          `ลบข้อความเก่าสุด ${result.evictedMessages} ข้อความพร้อมไฟล์แนบแล้ว เพื่อไม่ให้ข้อมูลกลุ่มเกิน 100 MB`
+        );
+      }
       setBody("");
       setFiles([]);
       setUploadingFile("");
@@ -289,12 +330,15 @@ export default function ConversationChat({
         )}
         <div>
           <h2>{title || "แชต"}</h2>
-          {kind === "group" && (
-            <span className="conversation-chat-caption">แชตสำหรับสมาชิกกลุ่ม</span>
-          )}
+          <span className="conversation-chat-caption">
+            รูป/ไฟล์ 7 วัน · ข้อความ 14 วัน
+            {kind === "group" &&
+              " · ข้อความและไฟล์รวม 100 MB; เต็มแล้วลบข้อความเก่าสุดพร้อมไฟล์ · ลบกลุ่มเมื่อหมดเวลา"}
+          </span>
         </div>
       </header>
       {error && <p className="form-notice form-notice-error" role="alert">{error}</p>}
+      {notice && <p className="form-notice" role="status">{notice}</p>}
       <div className="friend-chat-messages" aria-live="polite">
         {hasOlderMessages && (
           <button
@@ -321,6 +365,9 @@ export default function ConversationChat({
               )}
               {message.body && <p>{message.body}</p>}
               <MessageAttachments attachments={message.attachments || []} />
+              {!message.body && !message.attachments?.length && (
+                <p className="muted-text">ไฟล์แนบหมดอายุหรือถูกลบตามโควตาแล้ว</p>
+              )}
             </article>
           ))
         )}

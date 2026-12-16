@@ -853,12 +853,28 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   }
 
   .nav {
-    height: 65px;
-    gap: 15px;
+    height: auto;
+    min-height: 65px;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding: 8px 0;
   }
 
   .nav nav {
-    display: none;
+    display: flex;
+    order: 3;
+    flex: 0 0 100%;
+    justify-content: space-between;
+    gap: 2px;
+    margin-top: 5px;
+    overflow-x: auto;
+  }
+
+  .nav nav .nav-link {
+    flex: 0 0 auto;
+    padding: 7px 5px;
+    font-size: 10px;
+    white-space: nowrap;
   }
 
   .nav-cta {
@@ -1506,6 +1522,42 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   margin-top: 18px;
 }
 
+.group-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.group-danger-btn {
+  padding: 8px 12px;
+  border: 1px solid #f0caca;
+  border-radius: 9px;
+  background: #fff5f5;
+  color: #a63e3e;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.group-edit-form {
+  max-width: 680px;
+  margin-top: 16px;
+  padding: 18px;
+  border-color: #e5e3fa;
+  background: #fbfaff;
+  box-shadow: none;
+}
+
+.group-edit-time-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.group-edit-time-row .form-group {
+  min-width: 0;
+}
+
 .group-management-control label {
   min-width: 155px;
   color: #514e67;
@@ -1580,20 +1632,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 
 @media (max-width: 680px) {
-  .header-user {
-    display: none;
+  .nav {
+    gap: 0 8px;
   }
 
   .mobile-friends-link {
-    display: inline-flex;
-    margin-left: auto;
-    color: #5e55d8;
-    font-size: 11px;
-    white-space: nowrap;
+    display: none;
   }
 
   .header-account {
-    gap: 8px;
+    order: 2;
+  }
+
+  .header-user {
+    display: none;
   }
 
   .my-groups-page {
@@ -2027,11 +2079,31 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .friend-chat-panel {
     min-height: 350px;
   }
+
+  .my-group-card > div > .conversation-chat {
+    height: 68vh;
+    min-height: 360px;
+    max-height: 560px;
+  }
+
+  .my-group-card > div > .conversation-chat .friend-chat-messages {
+    min-height: 0;
+    max-height: none;
+  }
+
+  .group-edit-form {
+    padding: 14px;
+  }
 }
 
 @media (max-width: 480px) {
   .friend-panel {
     padding: 16px;
+  }
+
+  .group-edit-time-row {
+    grid-template-columns: 1fr;
+    gap: 0;
   }
 
   .friend-search-form {
@@ -2325,7 +2397,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   margin-top: 20px;
 }
 
-.my-group-card > .conversation-chat {
+.my-group-card > div > .conversation-chat {
   margin-top: 16px;
 }
 
@@ -2400,12 +2472,19 @@ html[data-theme="dark"] .pending-group-card,
 html[data-theme="dark"] .friend-panel,
 html[data-theme="dark"] .account-settings-panel,
 html[data-theme="dark"] .account-danger-panel,
+html[data-theme="dark"] .group-edit-form,
 html[data-theme="dark"] .auth-card,
 html[data-theme="dark"] .modal,
 html[data-theme="dark"] .create-group-page {
   border-color: #353342;
   background: #211f2c;
   color: #eeedf5;
+}
+
+html[data-theme="dark"] .group-danger-btn {
+  border-color: #603b42;
+  background: #332329;
+  color: #ffaaaa;
 }
 
 html[data-theme="dark"] .account-danger-panel {

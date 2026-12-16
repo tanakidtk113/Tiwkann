@@ -13,6 +13,16 @@ import {
   getCategories,
   getSubjectsByCategory,
 } from "../src/data/subjects.js";
+import {
+  enqueueBlobPaths,
+  fileRetentionMs,
+  groupHasEnded,
+  makeRoomForGroupMessage,
+  messageRetentionMs,
+  processBlobDeletionQueue,
+  runRetentionCleanup,
+  thailandDateTime,
+} from "./retention.js";
 
 const scryptAsync = promisify(scrypt);
 const sessionCookie = "tiwkann_session";
@@ -131,12 +141,18 @@ async function canAccessChat(database, userId, payload) {
     return hasFriendship(database, userId, text(payload.friendId));
   }
   if (payload?.conversationType === "group") {
+    const group = await database.get(
+      "SELECT date, end_time FROM groups WHERE id = ?",
+      text(payload.groupId)
+    );
     return Boolean(
-      await database.get(
-        "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
-        text(payload.groupId),
-        userId
-      )
+      group &&
+        !groupHasEnded(group) &&
+        await database.get(
+          "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
+          text(payload.groupId),
+          userId
+        )
     );
   }
   return false;
@@ -217,16 +233,23 @@ async function verifyChatAttachments(database, userId, rawAttachments) {
   return attachments;
 }
 
-async function loadMessageAttachments(database, tableName, messageIds) {
+async function loadMessageAttachments(
+  database,
+  tableName,
+  messageIds,
+  createdAfter
+) {
   if (messageIds.length === 0) return [];
   const placeholders = messageIds.map(() => "?").join(", ");
   return database.all(
     `SELECT id, message_id AS "messageId", file_name AS "fileName",
-            content_type AS "contentType", file_size AS size
+            content_type AS "contentType", file_size AS size,
+            created_at AS "createdAt"
      FROM ${tableName}
-     WHERE message_id IN (${placeholders})
+     WHERE message_id IN (${placeholders}) AND created_at >= ?
      ORDER BY created_at, id`,
-    ...messageIds
+    ...messageIds,
+    createdAfter
   );
 }
 
@@ -323,22 +346,7 @@ function attachOptionalUser(database) {
 }
 
 function localDateTimeInThailand(date = new Date()) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const values = Object.fromEntries(
-    parts.filter((part) => part.type !== "literal").map(({ type, value }) => [type, value])
-  );
-  return {
-    date: `${values.year}-${values.month}-${values.day}`,
-    time: `${values.hour}:${values.minute}`,
-  };
+  return thailandDateTime(date);
 }
 
 function isValidDate(value) {
@@ -374,7 +382,7 @@ function resolveSubject(body) {
   };
 }
 
-function validateGroup(body) {
+function validateGroup(body, { allowPastStart = false } = {}) {
   const title = text(body.title);
   const topic = text(body.topic);
   const date = text(body.date);
@@ -399,7 +407,11 @@ function validateGroup(body) {
   if (date < localDateTimeInThailand().date) {
     return { error: "ไม่สามารถเลือกวันที่ผ่านมาแล้วได้" };
   }
-  if (date === localDateTimeInThailand().date && startTime < localDateTimeInThailand().time) {
+  if (
+    !allowPastStart &&
+    date === localDateTimeInThailand().date &&
+    startTime < localDateTimeInThailand().time
+  ) {
     return { error: "เวลาเริ่มต้นต้องไม่อยู่ในอดีต" };
   }
   if (endTime <= startTime) {
@@ -434,8 +446,8 @@ function validateGroup(body) {
   };
 }
 
-function groupRows(database, userId) {
-  return database.all(
+async function groupRows(database, userId) {
+  const rows = await database.all(
     `SELECT groups.*,
       creator.name AS creator_name,
       leader.name AS leader_name,
@@ -460,6 +472,7 @@ function groupRows(database, userId) {
     userId ?? null,
     userId ?? null
   );
+  return rows.filter((row) => !groupHasEnded(row));
 }
 
 function groupDto(row, userId) {
@@ -479,7 +492,9 @@ function groupDto(row, userId) {
   return {
     id: row.id,
     title: row.title,
+    categoryId: row.category_id,
     category: row.category_name,
+    subjectId: row.subject_id,
     subject: row.subject_name,
     topic: row.topic,
     location: row.location,
@@ -508,9 +523,13 @@ async function groupManagement(database, row, userId) {
   const canAssignDeputy = row.leader_id === userId;
   const canReviewRequests =
     row.leader_id === userId || row.deputy_id === userId;
+  const canEditDetails =
+    row.creator_id === userId ||
+    row.leader_id === userId ||
+    row.deputy_id === userId;
 
   const memberOptions =
-    canAssignLeader || canAssignDeputy || canReviewRequests
+    canAssignLeader || canAssignDeputy || canReviewRequests || canEditDetails
       ? await database.all(
           `SELECT users.id, users.name
            FROM group_members
@@ -540,6 +559,8 @@ async function groupManagement(database, row, userId) {
       canAssignLeader,
       canAssignDeputy,
       canReviewRequests,
+      canEditDetails,
+      canCloseGroup: row.creator_id === userId,
     },
     memberOptions,
     requests,
@@ -1194,11 +1215,14 @@ export function createApp(database, { serveStatic = false } = {}) {
     auth,
     async (request, response) => {
       const group = await database.get(
-        "SELECT id, max_members FROM groups WHERE id = ?",
+        "SELECT id, max_members, date, end_time FROM groups WHERE id = ?",
         request.params.groupId
       );
       if (!group) {
         return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+      }
+      if (groupHasEnded(group)) {
+        return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
       }
 
       const now = new Date().toISOString();
@@ -1277,11 +1301,14 @@ export function createApp(database, { serveStatic = false } = {}) {
       }
 
       const group = await database.get(
-        "SELECT id, leader_id, deputy_id, max_members FROM groups WHERE id = ?",
+        "SELECT id, leader_id, deputy_id, max_members, date, end_time FROM groups WHERE id = ?",
         request.params.groupId
       );
       if (!group) {
         return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+      }
+      if (groupHasEnded(group)) {
+        return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
       }
       if (![group.leader_id, group.deputy_id].includes(request.user.id)) {
         return response.status(403).json({
@@ -1347,11 +1374,14 @@ export function createApp(database, { serveStatic = false } = {}) {
 
   app.put("/api/groups/:groupId/leader", auth, async (request, response) => {
     const group = await database.get(
-      "SELECT id, creator_id, deputy_id FROM groups WHERE id = ?",
+      "SELECT id, creator_id, deputy_id, date, end_time FROM groups WHERE id = ?",
       request.params.groupId
     );
     if (!group) {
       return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+    }
+    if (groupHasEnded(group)) {
+      return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
     }
     if (group.creator_id !== request.user.id) {
       return response.status(403).json({
@@ -1385,11 +1415,14 @@ export function createApp(database, { serveStatic = false } = {}) {
 
   app.put("/api/groups/:groupId/deputy", auth, async (request, response) => {
     const group = await database.get(
-      "SELECT id, leader_id FROM groups WHERE id = ?",
+      "SELECT id, leader_id, date, end_time FROM groups WHERE id = ?",
       request.params.groupId
     );
     if (!group) {
       return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+    }
+    if (groupHasEnded(group)) {
+      return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
     }
     if (group.leader_id !== request.user.id) {
       return response.status(403).json({
@@ -1425,6 +1458,120 @@ export function createApp(database, { serveStatic = false } = {}) {
     );
     response.json({
       message: deputyId ? "แต่งตั้งรองหัวหน้ากลุ่มแล้ว" : "ถอดรองหัวหน้ากลุ่มแล้ว",
+    });
+  });
+
+  app.put("/api/groups/:groupId", auth, async (request, response) => {
+    const result = await withTransaction(database, async (transaction) => {
+      await transaction.run(
+        "UPDATE groups SET id = id WHERE id = ?",
+        request.params.groupId
+      );
+      const group = await transaction.get(
+        "SELECT creator_id, leader_id, deputy_id, date, end_time FROM groups WHERE id = ?",
+        request.params.groupId
+      );
+      if (!group) return { status: 404, message: "ไม่พบกลุ่มนี้" };
+      if (groupHasEnded(group)) {
+        return { status: 410, message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" };
+      }
+      if (![group.creator_id, group.leader_id, group.deputy_id].includes(request.user.id)) {
+        return {
+          status: 403,
+          message: "เฉพาะผู้สร้าง หัวหน้า หรือรองหัวหน้ากลุ่มเท่านั้นที่แก้ไขรายละเอียดได้",
+        };
+      }
+
+      const validation = validateGroup(request.body ?? {}, {
+        allowPastStart:
+          group.date === text(request.body?.date) &&
+          group.start_time === text(request.body?.startTime),
+      });
+      if (validation.error) return { status: 400, message: validation.error };
+      const updated = validation.value;
+      const memberCount = Number(
+        (await transaction.get(
+          "SELECT COUNT(*) AS count FROM group_members WHERE group_id = ?",
+          request.params.groupId
+        )).count
+      );
+      if (updated.maxMembers < memberCount) {
+        return {
+          status: 409,
+          message: `จำนวนสมาชิกสูงสุดต้องไม่น้อยกว่าจำนวนสมาชิกปัจจุบัน (${memberCount} คน)`,
+        };
+      }
+
+      await transaction.run(
+        `UPDATE groups
+         SET title = ?, category_id = ?, category_name = ?,
+             subject_id = ?, subject_name = ?, topic = ?, date = ?,
+             start_time = ?, end_time = ?, mode = ?, location = ?,
+             max_members = ?, description = ?
+         WHERE id = ?`,
+        updated.title,
+        updated.categoryId,
+        updated.categoryName,
+        updated.subjectId,
+        updated.subjectName,
+        updated.topic,
+        updated.date,
+        updated.startTime,
+        updated.endTime,
+        updated.mode,
+        updated.location,
+        updated.maxMembers,
+        updated.description,
+        request.params.groupId
+      );
+      return { status: 200, message: "บันทึกรายละเอียดกลุ่มแล้ว" };
+    });
+    response.status(result.status).json({ message: result.message });
+  });
+
+  app.delete("/api/groups/:groupId", auth, async (request, response) => {
+    const result = await withTransaction(database, async (transaction) => {
+      await transaction.run(
+        "UPDATE groups SET id = id WHERE id = ?",
+        request.params.groupId
+      );
+      const group = await transaction.get(
+        "SELECT creator_id FROM groups WHERE id = ?",
+        request.params.groupId
+      );
+      if (!group) return { status: 404, message: "ไม่พบกลุ่มนี้" };
+      if (group.creator_id !== request.user.id) {
+        return {
+          status: 403,
+          message: "เฉพาะผู้สร้างกลุ่มเท่านั้นที่ปิดกลุ่มได้",
+        };
+      }
+      const attachments = await transaction.all(
+        `SELECT attachments.blob_path
+         FROM group_message_attachments AS attachments
+         JOIN group_messages AS messages ON messages.id = attachments.message_id
+         WHERE messages.group_id = ?`,
+        request.params.groupId
+      );
+      await enqueueBlobPaths(
+        transaction,
+        attachments.map((attachment) => attachment.blob_path)
+      );
+      await transaction.run(
+        "DELETE FROM groups WHERE id = ?",
+        request.params.groupId
+      );
+      return { status: 200 };
+    });
+    if (result.status !== 200) {
+      return response.status(result.status).json({ message: result.message });
+    }
+
+    const cleanup = await processBlobDeletionQueue(database);
+    response.json({
+      message: cleanup.pending
+        ? "ปิดกลุ่มแล้ว กำลังรอลบไฟล์ที่เหลือจากพื้นที่จัดเก็บ"
+        : "ปิดกลุ่มและลบข้อมูลทั้งหมดแล้ว",
     });
   });
 
@@ -1696,6 +1843,7 @@ export function createApp(database, { serveStatic = false } = {}) {
         message: "คุณต้องเป็นเพื่อนกันก่อนจึงจะเปิดแชตได้",
       });
     }
+    const messageCutoff = new Date(Date.now() - messageRetentionMs).toISOString();
 
     const beforeCreatedAt = text(request.query.beforeCreatedAt);
     const beforeId = text(request.query.beforeId);
@@ -1715,6 +1863,7 @@ export function createApp(database, { serveStatic = false } = {}) {
       friendId,
       friendId,
       request.user.id,
+      messageCutoff,
     ];
     if (beforeCreatedAt) {
       parameters.push(beforeCreatedAt, beforeCreatedAt, beforeId);
@@ -1725,6 +1874,7 @@ export function createApp(database, { serveStatic = false } = {}) {
        FROM direct_messages
        WHERE ((sender_id = ? AND recipient_id = ?)
           OR (sender_id = ? AND recipient_id = ?))
+         AND created_at >= ?
          ${cursorClause}
        ORDER BY created_at DESC, id DESC
        LIMIT 51`,
@@ -1735,7 +1885,8 @@ export function createApp(database, { serveStatic = false } = {}) {
     const attachments = await loadMessageAttachments(
       database,
       "direct_message_attachments",
-      pageRows.map((row) => row.id)
+      pageRows.map((row) => row.id),
+      new Date(Date.now() - fileRetentionMs).toISOString()
     );
     const attachmentsByMessage = new Map();
     for (const attachment of attachments) {
@@ -1745,6 +1896,7 @@ export function createApp(database, { serveStatic = false } = {}) {
         fileName: attachment.fileName,
         contentType: attachment.contentType,
         size: attachment.size,
+        createdAt: attachment.createdAt,
         downloadUrl: `/api/attachments/${attachment.id}`,
       });
       attachmentsByMessage.set(attachment.messageId, current);
@@ -1841,6 +1993,7 @@ export function createApp(database, { serveStatic = false } = {}) {
           fileName: attachment.fileName,
           contentType: attachment.contentType,
           size: attachment.size,
+          createdAt: attachment.createdAt,
           downloadUrl: `/api/attachments/${attachment.id}`,
         })),
       },
@@ -1849,6 +2002,16 @@ export function createApp(database, { serveStatic = false } = {}) {
 
   app.get("/api/groups/:groupId/messages", auth, async (request, response) => {
     const groupId = text(request.params.groupId);
+    const group = await database.get(
+      "SELECT date, end_time FROM groups WHERE id = ?",
+      groupId
+    );
+    if (!group) {
+      return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+    }
+    if (groupHasEnded(group)) {
+      return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
+    }
     const membership = await database.get(
       "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
       groupId,
@@ -1872,7 +2035,8 @@ export function createApp(database, { serveStatic = false } = {}) {
     const cursorClause = beforeCreatedAt
       ? "AND (created_at < ? OR (created_at = ? AND id < ?))"
       : "";
-    const parameters = [groupId];
+    const messageCutoff = new Date(Date.now() - messageRetentionMs).toISOString();
+    const parameters = [groupId, messageCutoff];
     if (beforeCreatedAt) {
       parameters.push(beforeCreatedAt, beforeCreatedAt, beforeId);
     }
@@ -1880,7 +2044,7 @@ export function createApp(database, { serveStatic = false } = {}) {
       `SELECT id, sender_id AS "senderId", sender_name AS "senderName",
               body, created_at AS "createdAt"
        FROM group_messages
-       WHERE group_id = ? ${cursorClause}
+       WHERE group_id = ? AND created_at >= ? ${cursorClause}
        ORDER BY created_at DESC, id DESC
        LIMIT 51`,
       ...parameters
@@ -1890,7 +2054,8 @@ export function createApp(database, { serveStatic = false } = {}) {
     const attachments = await loadMessageAttachments(
       database,
       "group_message_attachments",
-      pageRows.map((row) => row.id)
+      pageRows.map((row) => row.id),
+      new Date(Date.now() - fileRetentionMs).toISOString()
     );
     const attachmentsByMessage = new Map();
     for (const attachment of attachments) {
@@ -1900,6 +2065,7 @@ export function createApp(database, { serveStatic = false } = {}) {
         fileName: attachment.fileName,
         contentType: attachment.contentType,
         size: attachment.size,
+        createdAt: attachment.createdAt,
         downloadUrl: `/api/attachments/${attachment.id}`,
       });
       attachmentsByMessage.set(attachment.messageId, current);
@@ -1928,6 +2094,16 @@ export function createApp(database, { serveStatic = false } = {}) {
       return response.status(400).json({
         message: "ข้อความต้องไม่เกิน 2000 ตัวอักษร",
       });
+    }
+    const group = await database.get(
+      "SELECT date, end_time FROM groups WHERE id = ?",
+      groupId
+    );
+    if (!group) {
+      return response.status(404).json({ message: "ไม่พบกลุ่มนี้" });
+    }
+    if (groupHasEnded(group)) {
+      return response.status(410).json({ message: "กลุ่มนี้สิ้นสุดเวลาแล้ว" });
     }
     const membership = await database.get(
       "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
@@ -1958,7 +2134,39 @@ export function createApp(database, { serveStatic = false } = {}) {
       body,
       createdAt: new Date().toISOString(),
     };
-    await withTransaction(database, async (transaction) => {
+    const quotaResult = await withTransaction(database, async (transaction) => {
+      await transaction.run("UPDATE groups SET id = id WHERE id = ?", groupId);
+      const currentGroup = await transaction.get(
+        "SELECT date, end_time FROM groups WHERE id = ?",
+        groupId
+      );
+      if (!currentGroup || groupHasEnded(currentGroup)) {
+        const error = new Error("กลุ่มนี้สิ้นสุดเวลาแล้ว");
+        error.status = 410;
+        throw error;
+      }
+      const currentMembership = await transaction.get(
+        "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?",
+        groupId,
+        request.user.id
+      );
+      if (!currentMembership) {
+        const error = new Error("เฉพาะสมาชิกกลุ่มเท่านั้นที่ส่งข้อความได้");
+        error.status = 403;
+        throw error;
+      }
+
+      const incomingAttachmentSize = attachments.reduce(
+        (total, attachment) => total + attachment.size,
+        0
+      );
+      const result = await makeRoomForGroupMessage(
+        transaction,
+        groupId,
+        body,
+        incomingAttachmentSize
+      );
+
       await transaction.run(
         `INSERT INTO group_messages (
            id, group_id, sender_id, sender_name, body, created_at
@@ -1984,8 +2192,11 @@ export function createApp(database, { serveStatic = false } = {}) {
           attachment.createdAt
         );
       }
+      return result;
     });
+    await processBlobDeletionQueue(database);
     response.status(201).json({
+      evictedMessages: quotaResult.evictedMessages,
       message: {
         id: message.id,
         senderId: message.senderId,
@@ -1997,6 +2208,7 @@ export function createApp(database, { serveStatic = false } = {}) {
           fileName: attachment.fileName,
           contentType: attachment.contentType,
           size: attachment.size,
+          createdAt: attachment.createdAt,
           downloadUrl: `/api/attachments/${attachment.id}`,
         })),
       },
@@ -2010,15 +2222,20 @@ export function createApp(database, { serveStatic = false } = {}) {
       });
     }
 
+    const fileCutoff = new Date(Date.now() - fileRetentionMs).toISOString();
+    const messageCutoff = new Date(Date.now() - messageRetentionMs).toISOString();
     const directAttachment = await database.get(
       `SELECT attachments.blob_path, messages.sender_id, messages.recipient_id
        FROM direct_message_attachments AS attachments
        JOIN direct_messages AS messages ON messages.id = attachments.message_id
        WHERE attachments.id = ?
-         AND (messages.sender_id = ? OR messages.recipient_id = ?)`,
+         AND (messages.sender_id = ? OR messages.recipient_id = ?)
+         AND attachments.created_at >= ? AND messages.created_at >= ?`,
       request.params.attachmentId,
       request.user.id,
-      request.user.id
+      request.user.id,
+      fileCutoff,
+      messageCutoff
     );
     if (
       directAttachment &&
@@ -2035,18 +2252,42 @@ export function createApp(database, { serveStatic = false } = {}) {
     }
 
     const groupAttachment = await database.get(
-      `SELECT attachments.blob_path
+      `SELECT attachments.blob_path, groups.date, groups.end_time
        FROM group_message_attachments AS attachments
        JOIN group_messages AS messages ON messages.id = attachments.message_id
+       JOIN groups ON groups.id = messages.group_id
        JOIN group_members ON group_members.group_id = messages.group_id
-       WHERE attachments.id = ? AND group_members.user_id = ?`,
+       WHERE attachments.id = ? AND group_members.user_id = ?
+         AND attachments.created_at >= ? AND messages.created_at >= ?`,
       request.params.attachmentId,
-      request.user.id
+      request.user.id,
+      fileCutoff,
+      messageCutoff
     );
-    if (!groupAttachment) {
+    if (!groupAttachment || groupHasEnded(groupAttachment)) {
       return response.status(404).json({ message: "ไม่พบไฟล์หรือไม่มีสิทธิ์ดูไฟล์นี้" });
     }
     response.redirect(302, await signedPrivateBlobUrl(groupAttachment.blob_path));
+  });
+
+  app.get("/api/cron/cleanup", async (request, response) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret) {
+      return response.status(503).json({
+        message: "ยังไม่ได้ตั้งค่า CRON_SECRET สำหรับล้างข้อมูลอัตโนมัติ",
+      });
+    }
+
+    const expected = Buffer.from(`Bearer ${secret}`);
+    const supplied = Buffer.from(request.get("authorization") || "");
+    if (
+      expected.length !== supplied.length ||
+      !timingSafeEqual(expected, supplied)
+    ) {
+      return response.status(401).json({ message: "ไม่มีสิทธิ์เรียกงานล้างข้อมูล" });
+    }
+
+    response.json(await runRetentionCleanup(database));
   });
 
   app.use("/api", (_request, response) => {
