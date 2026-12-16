@@ -2146,6 +2146,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   color: #858099;
 }
 
+.account-settings-form .auth-password-field input,
+.account-delete-form .auth-password-field input {
+  padding-right: 68px;
+}
+
 .account-settings-form .primary-btn {
   padding: 10px 16px;
   border-radius: 10px;

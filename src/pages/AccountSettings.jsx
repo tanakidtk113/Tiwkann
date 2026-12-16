@@ -15,6 +15,42 @@ function safeFileName(fileName) {
     .slice(0, 120) || "profile-image";
 }
 
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  autoComplete,
+  minLength,
+  maxLength,
+}) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="auth-password-field">
+      <input
+        id={id}
+        name={id}
+        type={visible ? "text" : "password"}
+        value={value}
+        onChange={onChange}
+        autoComplete={autoComplete}
+        minLength={minLength}
+        maxLength={maxLength}
+        required
+      />
+      <button
+        className="password-visibility-toggle"
+        type="button"
+        aria-label={visible ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}
+        aria-pressed={visible}
+        onClick={() => setVisible((current) => !current)}
+      >
+        {visible ? "ซ่อน" : "แสดง"}
+      </button>
+    </div>
+  );
+}
+
 export default function AccountSettings() {
   const { user, deleteAccount, refreshUser } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -118,6 +154,10 @@ export default function AccountSettings() {
       setNotice(result.message);
     } catch (requestError) {
       let message = requestError.message;
+      if (message.includes("Failed to retrieve the client token")) {
+        message =
+          "รับ token จาก Vercel Blob ไม่ได้ ตรวจสอบ Blob Store และ BLOB_READ_WRITE_TOKEN ใน Production แล้ว deploy ใหม่";
+      }
       if (uploadedPath && requestError.status !== 0) {
         try {
           await api("/api/blob-upload/cleanup", {
@@ -273,41 +313,35 @@ export default function AccountSettings() {
           <form className="account-settings-form" onSubmit={savePassword}>
             <div className="form-group">
               <label htmlFor="current-password">รหัสผ่านปัจจุบัน</label>
-              <input
+              <PasswordInput
                 id="current-password"
-                type="password"
                 value={currentPassword}
                 onChange={(event) => setCurrentPassword(event.target.value)}
                 autoComplete="current-password"
                 maxLength={200}
-                required
               />
             </div>
             <div className="form-group">
               <label htmlFor="new-password">รหัสผ่านใหม่</label>
-              <input
+              <PasswordInput
                 id="new-password"
-                type="password"
                 value={newPassword}
                 onChange={(event) => setNewPassword(event.target.value)}
                 autoComplete="new-password"
                 minLength={8}
                 maxLength={200}
-                required
               />
               <span className="form-hint">อย่างน้อย 8 ตัวอักษร</span>
             </div>
             <div className="form-group">
               <label htmlFor="confirm-new-password">ยืนยันรหัสผ่านใหม่</label>
-              <input
+              <PasswordInput
                 id="confirm-new-password"
-                type="password"
                 value={confirmPassword}
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 autoComplete="new-password"
                 minLength={8}
                 maxLength={200}
-                required
               />
             </div>
             {passwordError && (
@@ -365,14 +399,12 @@ export default function AccountSettings() {
           <form className="account-delete-form" onSubmit={handleDelete}>
             <div className="form-group">
               <label htmlFor="delete-account-password">รหัสผ่านปัจจุบัน</label>
-              <input
+              <PasswordInput
                 id="delete-account-password"
-                type="password"
                 value={deletePassword}
                 onChange={(event) => setDeletePassword(event.target.value)}
                 autoComplete="current-password"
                 maxLength={200}
-                required
               />
             </div>
             <div className="form-group">
