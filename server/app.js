@@ -18,7 +18,7 @@ const scryptAsync = promisify(scrypt);
 const sessionCookie = "tiwkann_session";
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const maximumAttachmentBytes = 25 * 1024 * 1024;
-const maximumAvatarBytes = 5 * 1024 * 1024;
+const maximumAvatarBytes = 1.5 * 1024 * 1024;
 const maximumAttachmentsPerMessage = 5;
 const attachmentContentTypes = [
   "image/jpeg",
@@ -874,7 +874,7 @@ export function createApp(database, { serveStatic = false } = {}) {
       !avatarContentTypes.includes(metadata.contentType)
     ) {
       return response.status(400).json({
-        message: "รูปโปรไฟล์ต้องเป็น JPG, PNG หรือ WebP และไม่เกิน 5 MB",
+        message: "รูปโปรไฟล์ต้องเป็น JPG, PNG หรือ WebP และไม่เกิน 1.5 MB",
       });
     }
 

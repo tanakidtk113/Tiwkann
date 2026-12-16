@@ -4,9 +4,11 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { api } from "../lib/api";
+import { compressAvatar } from "../lib/compressAvatar";
 
 const avatarTypes = ["image/jpeg", "image/png", "image/webp"];
-const maximumAvatarSize = 5 * 1024 * 1024;
+const maximumAvatarSourceSize = 5 * 1024 * 1024;
+const maximumAvatarUploadSize = 1.5 * 1024 * 1024;
 
 function safeFileName(fileName) {
   return fileName
@@ -128,8 +130,8 @@ export default function AccountSettings() {
       setAvatarError("เลือกรูป JPG, PNG หรือ WebP");
       return;
     }
-    if (file.size < 1 || file.size > maximumAvatarSize) {
-      setAvatarError("รูปโปรไฟล์ต้องมีขนาดไม่เกิน 5 MB");
+    if (file.size < 1 || file.size > maximumAvatarSourceSize) {
+      setAvatarError("ไฟล์รูปต้นฉบับต้องมีขนาดไม่เกิน 5 MB");
       return;
     }
 
@@ -137,12 +139,16 @@ export default function AccountSettings() {
     setUploadProgress(0);
     let uploadedPath = "";
     try {
-      const pathname = `uploads/${user.id}/avatar/${crypto.randomUUID()}-${safeFileName(file.name)}`;
-      const blob = await upload(pathname, file, {
+      const compressedFile = await compressAvatar(file);
+      if (compressedFile.size > maximumAvatarUploadSize) {
+        throw new Error("รูปโปรไฟล์หลังบีบอัดต้องมีขนาดไม่เกิน 1.5 MB");
+      }
+      const pathname = `uploads/${user.id}/avatar/${crypto.randomUUID()}-${safeFileName(compressedFile.name)}`;
+      const blob = await upload(pathname, compressedFile, {
         access: "private",
         handleUploadUrl: "/api/blob-upload",
         clientPayload: JSON.stringify({ purpose: "avatar" }),
-        multipart: file.size > 4.5 * 1024 * 1024,
+        multipart: false,
         onUploadProgress: (progress) => setUploadProgress(progress.percentage),
       });
       uploadedPath = blob.pathname;
@@ -232,7 +238,7 @@ export default function AccountSettings() {
             )}
             <div>
               <strong>{user?.name}</strong>
-              <p>JPG, PNG หรือ WebP ไม่เกิน 5 MB</p>
+              <p>รองรับ JPG, PNG, WebP · ไม่เกิน 1.5 MB</p>
               <div className="account-avatar-actions">
                 <button
                   className="secondary-btn"
