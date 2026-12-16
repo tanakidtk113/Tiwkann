@@ -125,12 +125,25 @@ a {
 
 /* Home page hero */
 
+#home {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+#home .hero {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
 .hero {
   background: linear-gradient(120deg, #f8f7ff 0%, #f6f7ff 60%, #e9f9ff 100%);
   overflow: hidden;
 }
 
 .hero-inner {
+  flex: 1;
   min-height: 490px;
   display: grid;
   grid-template-columns: 1.1fr .9fr;

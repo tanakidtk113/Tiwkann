@@ -8,7 +8,7 @@ import React, {
 } from "react";
 
 const ThemeContext = createContext(null);
-const storageKey = "tiwkann-theme";
+const storageKey = "tiwkann-theme-v2";
 
 function getInitialTheme() {
   try {
@@ -17,9 +17,7 @@ function getInitialTheme() {
   } catch {
     return "light";
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+  return "light";
 }
 
 export function ThemeProvider({ children }) {
