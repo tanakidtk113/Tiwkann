@@ -7,6 +7,7 @@ export default function Login() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const {
@@ -46,6 +47,7 @@ export default function Login() {
 
   function changeMode(nextMode) {
     setMode(nextMode);
+    setShowPassword(false);
     setError("");
   }
 
@@ -101,19 +103,30 @@ export default function Login() {
 
             <div className="form-group">
               <label htmlFor="account-password">รหัสผ่าน *</label>
-              <input
-                id="account-password"
-                name="password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                minLength={8}
-                maxLength={200}
-                autoComplete={
-                  mode === "login" ? "current-password" : "new-password"
-                }
-                required
-              />
+              <div className="auth-password-field">
+                <input
+                  id="account-password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  minLength={8}
+                  maxLength={200}
+                  autoComplete={
+                    mode === "login" ? "current-password" : "new-password"
+                  }
+                  required
+                />
+                <button
+                  className="password-visibility-toggle"
+                  type="button"
+                  aria-label={showPassword ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((visible) => !visible)}
+                >
+                  {showPassword ? "ซ่อน" : "แสดง"}
+                </button>
+              </div>
               {mode === "register" && (
                 <span className="form-hint">
                   ใช้รหัสผ่านอย่างน้อย 8 ตัวอักษร
@@ -133,9 +146,7 @@ export default function Login() {
           <button
             className="auth-mode-toggle"
             type="button"
-            onClick={() =>
-              changeMode(mode === "login" ? "register" : "login")
-            }
+            onClick={() => changeMode(mode === "login" ? "register" : "login")}
           >
             {mode === "login"
               ? "ยังไม่มีบัญชี? สมัครสมาชิก"
