@@ -143,7 +143,7 @@ export default function ConversationChat({
   const [notice, setNotice] = useState("");
   const fileInput = useRef(null);
   const messagesEnd = useRef(null);
-  const shouldScrollToBottom = useRef(true);
+  const shouldScrollToBottom = useRef(false);
 
   const endpoint = kind === "group"
     ? `/api/groups/${conversationId}/messages`
@@ -161,7 +161,7 @@ export default function ConversationChat({
       try {
         const result = await api(endpoint);
         if (!active) return;
-        if (initial) shouldScrollToBottom.current = true;
+        if (initial) shouldScrollToBottom.current = result.messages.length > 0;
         setMessages((current) => mergeMessages(current, result.messages));
         if (initial) setHasOlderMessages(Boolean(result.nextBefore));
       } catch (requestError) {
@@ -284,7 +284,6 @@ export default function ConversationChat({
         method: "POST",
         body: JSON.stringify({ body: messageBody, attachments }),
       });
-      shouldScrollToBottom.current = true;
       setMessages((current) => mergeMessages(current, [result.message]));
       if (result.evictedMessages > 0) {
         setNotice(
